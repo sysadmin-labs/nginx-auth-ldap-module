@@ -76,7 +76,7 @@ jobs:
       - name: Run the state driver under valgrind
         run: |
           # One nginx after another, each under a valgrind of its own, so
-          # each writes a log of its own: %p is the pid.  Two of them,
+          # each writes a log of its own: %p is the pid.  Three of them,
           # because a wrapped nginx is one process and the runs with
           # several workers are left out.
           STATE_WRAP="valgrind --leak-check=full --show-leak-kinds=definite,indirect,possible --errors-for-leak-kinds=definite,indirect --num-callers=30 --error-exitcode=0 --suppressions=$PWD/valgrind.suppress --log-file=$PWD/vg-state-%p.log" \
@@ -92,8 +92,8 @@ jobs:
               exit 1
             }
           done
-          [ "$n" = 2 ] || {
-            echo "valgrind wrote $n logs and not 2, so it did not watch every run" >&2
+          [ "$n" = 3 ] || {
+            echo "valgrind wrote $n logs and not 3, so it did not watch every run" >&2
             exit 1
           }
 

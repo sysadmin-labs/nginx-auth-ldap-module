@@ -98,7 +98,7 @@ Inside the block:
 | `require group "<dn>"` | membership in that group |
 | `satisfy` | `all` means every `require` has to hold, `any` means one of them is enough, which is the default |
 | `connections` | how many connections to the directory this block keeps, at least 1, which is also the default |
-| `connect_timeout`, `bind_timeout`, `request_timeout` | 10s, 5s and 10s by default |
+| `connect_timeout`, `bind_timeout`, `request_timeout` | 10s, 5s and 10s by default.  A request that runs into `request_timeout` is answered with 500.  Where the directory had not answered it yet, the connection it held is closed and made again after `reconnect_timeout`: the operation left running would leave it in a state nobody knows, after the bind of a user bound as that user. |
 | `reconnect_timeout` | how long a connection that was lost waits before it is made again, 10s |
 | `max_down_retries` | how often a connection that the directory dropped is rebuilt right away instead of waiting out `reconnect_timeout`, 0 by default.  Counted for the connection, so one that keeps failing does not spend the allowance of the others. |
 | `referral` | `on` by default; `off` makes a referral an error instead of a redirection |
@@ -309,8 +309,9 @@ comes back already connected, `ci/reload.sh` authenticates again after
 every one of eight reloads, and `ci/state.sh` asks whether one request
 leaves anything behind for the next: the same requests in changing order,
 with the cache on and off, through one worker and four and over one client
-connection, and a group and a password changed under a running cache.
-It needs `python3`.
+connection, a group and a password changed under a running cache, and,
+through a proxy that holds back the answer to a bind, a request that gives
+up in the middle of it.  It needs `python3`.
 
 ## Credits and license
 

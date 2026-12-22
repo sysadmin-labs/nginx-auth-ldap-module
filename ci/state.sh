@@ -9,12 +9,13 @@
 # of each.  ci/auth.sh asks who gets in; this asks whether the answer still
 # holds when the same requests come in another order, over one connection or
 # many, with the cache on and off, through one worker and through several,
-# and whether a change in the directory reaches an answer the cache holds
-# within the time it is said to keep it.
+# whether a change in the directory reaches an answer the cache holds within
+# the time it is said to keep it, and what a request that gives up in the
+# middle of a bind leaves on its connection.
 #
 # usage: ci/state.sh <nginx binary>
 #
-# STATE_PORT is the first of four ports this uses, STATE_LOAD_MODULE the
+# STATE_PORT is the first of six ports this uses, STATE_LOAD_MODULE the
 # path of ngx_http_auth_ldap_module.so for a loadable build, STATE_LOG_LEVEL
 # raises the error log above info, and STATE_WRAP is a command nginx is
 # started under, such as valgrind.  A wrapped nginx is one process, so the
@@ -26,6 +27,7 @@ NGINX=${1:?path to the nginx binary missing}
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 WORK=${CI_WORK:-$SRC/ci-work}/state
 BASE=${STATE_PORT:-18620}
+PROXY=$((BASE + 5))
 
 command -v curl > /dev/null || { echo "curl(1) is needed" >&2; exit 2; }
 command -v python3 > /dev/null || { echo "python3 is needed" >&2; exit 2; }
@@ -66,6 +68,7 @@ stop() {
 
 cleanup() {
 	stop
+	[ -n "${holder:-}" ] && kill "$holder" 2>/dev/null || true
 	"$SRC/ci/ldap.sh" stop 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
@@ -570,6 +573,115 @@ if [ -n "${STATE_WRAP:-}" ]; then
 else
 	run cache-off-4 $((BASE + 2)) off 4
 	run cache-on-4 $((BASE + 3)) on 4
+fi
+
+echo "== a request that gave up in the middle of the bind of its user"
+# The proxy holds the answer to the user bind until nginx has answered the
+# request, which it does when request_timeout runs out.  The connection
+# that bind went over is then bound as that user, once the answer arrives.
+# The next request may search over it only if it was bound back first; a
+# connection that cannot say how it is bound has to be closed and made
+# again.
+dir=$WORK/held
+mkdir -p "$dir/conf" "$dir/logs" "$dir/html"
+echo in > "$dir/html/in.txt"
+chmod 644 "$dir/html/in.txt"
+rm -f "$dir/ready"
+HELD_TIMEOUT=3s
+[ -n "${STATE_WRAP:-}" ] && HELD_TIMEOUT=10s
+python3 "$SRC/ci/ldap-hold.py" "$PROXY" "$LDAP_PORT" $((BASE + 4)) /held.txt \
+	"cn=admin,dc=test,dc=local" alice:alicepw "$dir/ready" > "$dir/hold.out" &
+holder=$!
+waited=0
+until [ -f "$dir/ready" ]; do
+	waited=$((waited + 1))
+	[ "$waited" -lt 100 ] || { echo "the proxy did not come up" >&2; exit 1; }
+	sleep 0.1
+done
+
+if [ -n "${STATE_WRAP:-}" ]; then
+	processes="daemon off;
+master_process off;"
+else
+	processes="daemon on;
+master_process on;"
+fi
+cat > "$dir/conf/nginx.conf" <<CONF
+$load
+$processes
+worker_processes 1;
+pid $dir/logs/nginx.pid;
+error_log $dir/logs/error.log ${STATE_LOG_LEVEL:-info};
+events { worker_connections 64; }
+http {
+    access_log off;
+    client_body_temp_path $dir/tmp;
+
+    ldap_server held {
+        url ldap://127.0.0.1:$PROXY/ou=people,dc=test,dc=local?uid?sub?(objectClass=inetOrgPerson);
+        binddn "cn=admin,dc=test,dc=local";
+        binddn_passwd secret;
+        require valid_user;
+        connections 1;
+        request_timeout $HELD_TIMEOUT;
+        reconnect_timeout 500ms;
+    }
+
+    server {
+        listen 127.0.0.1:$((BASE + 4));
+        root $dir/html;
+
+        location = /held.txt {
+            auth_ldap "held";
+            auth_ldap_servers held;
+            alias $dir/html/in.txt;
+        }
+    }
+}
+CONF
+if [ -n "${STATE_WRAP:-}" ]; then
+	# shellcheck disable=SC2086
+	$STATE_WRAP "$NGINX" -p "$dir" -c "$dir/conf/nginx.conf" &
+	wrapped=$!
+else
+	"$NGINX" -p "$dir" -c "$dir/conf/nginx.conf"
+fi
+running=$dir
+
+# the proxy prints its line and stays, so that nginx can be stopped while
+# its directory is still there
+waited=0
+until grep -q '^first=' "$dir/hold.out" 2>/dev/null; do
+	kill -0 "$holder" 2>/dev/null || break
+	waited=$((waited + 1))
+	[ "$waited" -lt 1200 ] || break
+	sleep 0.1
+done
+out=$(cat "$dir/hold.out")
+echo "  $out"
+case $out in
+*"held=1"*) ;;
+*) note "the proxy never saw the bind of the user, so nothing was held" ;;
+esac
+case $out in
+*"first=500"*) ;;
+*) note "the request whose bind was held has to time out with 500: $out" ;;
+esac
+case $out in
+*"second=200"*) ;;
+*) note "the request after it has to be let in: $out" ;;
+esac
+case $out in
+*"search_as=cn=admin,dc=test,dc=local") ;;
+*) note "the next search went out bound as somebody else than the bind DN: $out" ;;
+esac
+stop
+kill "$holder" 2>/dev/null || true
+wait "$holder" 2>/dev/null || true
+holder=
+if grep -qE '\[(alert|emerg)\]' "$dir/logs/error.log"; then
+	note "alert or emerg in the error log"
+	grep -E '\[(alert|emerg)\]' "$dir/logs/error.log" | head -3 >&2
 fi
 
 [ "$fail" -eq 0 ] || { echo "ci/state.sh: failed" >&2; exit 1; }

@@ -19,8 +19,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # The same requests in changing order, with the cache on and off,
-    # through one worker and four and over one client connection, and a
-    # group and a password changed under a running cache.
+    # through one worker and four and over one client connection; a group
+    # and a password changed under a running cache; and a request that gives
+    # up while a proxy holds back the answer to its bind.
 
     steps:
       - uses: actions/checkout@v7
@@ -35,7 +36,7 @@ jobs:
           . .github/versions.env
           ci/build.sh "$NGINX_VERSION" "$HOME/nginx"
 
-      - name: Order, cache and workers
+      - name: Order, cache, workers and an abandoned bind
         run: ci/state.sh "$HOME/nginx/sbin/nginx"
 
       - name: The same against the loadable module

@@ -317,6 +317,13 @@ typedef struct ngx_http_auth_ldap_connection {
      * close, which closes the connection again.  One pass is enough.
      */
     unsigned closing:1;
+
+    /*
+     * Set from the moment the bind of a user is sent until the bind back to
+     * the bind DN has answered.  In between the connection is bound as the
+     * user, or about to be, and the next request must not search over it.
+     */
+    unsigned bound_as_user:1;
 } ngx_http_auth_ldap_connection_t;
 
 static char * ngx_http_auth_ldap_ldap_server_block(ngx_conf_t *cf, ngx_command_t *cmd, void *conf);
@@ -1939,6 +1946,7 @@ ngx_http_auth_ldap_close_connection(ngx_http_auth_ldap_connection_t *c)
     }
 
     c->rctx = NULL;
+    c->bound_as_user = 0;
     if (c->state != STATE_DISCONNECTED) {
         c->state = STATE_DISCONNECTED;
         ngx_add_timer(&c->reconnect_event, c->server->reconnect_timeout);
@@ -2010,7 +2018,24 @@ ngx_http_auth_ldap_return_connection(ngx_http_auth_ldap_connection_t *c)
         c->rctx->c = NULL;
         c->rctx = NULL;
         c->msgid = -1;
-        c->state = STATE_READY;
+
+        /*
+         * A request that gives up, on its request_timeout or because its
+         * pool goes, hands back the connection in whatever state it left it
+         * in.  An operation may still be running on it, and when that is
+         * the bind of the user, the directory answers it a moment later
+         * and the connection is bound as that user from then on: the next
+         * request searched with that user's rights and never knew.  A
+         * connection that is not idle and bound as the bind DN is closed,
+         * and the reconnect makes and binds it again.
+         */
+        if (c->state != STATE_READY || c->bound_as_user) {
+            ngx_log_error(NGX_LOG_INFO, c->log, 0,
+                "http_auth_ldap: a connection to \"%V\" was given back "
+                "busy or bound as a user, so it is closed",
+                &c->server->alias);
+            ngx_http_auth_ldap_close_connection(c);
+        }
     }
 
     /*
@@ -2511,12 +2536,18 @@ ngx_http_auth_ldap_read_handler(ngx_event_t *rev)
                 }
                 break;
 
+            /*
+             * The connection is idle again as soon as the answer is in, and
+             * says so before the request is woken: the request may send its
+             * next operation from in there, or give the connection back.
+             */
             case STATE_BINDING:
                 if (ldap_msgtype(result) != LDAP_RES_BIND) {
                     break;
                 }
                 ngx_log_debug3(NGX_LOG_DEBUG_HTTP, c->log, 0, "http_auth_ldap: Received bind response (%d: %s [%s])",
                     error_code, ldap_err2string(error_code), error_msg ? error_msg : "-");
+                c->state = STATE_READY;
                 ngx_http_auth_ldap_reply_connection(c, error_code, error_msg);
                 break;
 
@@ -2588,6 +2619,7 @@ ngx_http_auth_ldap_read_handler(ngx_event_t *rev)
                 } else if (ldap_msgtype(result) == LDAP_RES_SEARCH_RESULT) {
                     ngx_log_debug3(NGX_LOG_DEBUG_HTTP, c->log, 0, "http_auth_ldap: Received search result (%d: %s [%s])",
                         error_code, ldap_err2string(error_code), error_msg ? error_msg : "-");
+                    c->state = STATE_READY;
                     ngx_http_auth_ldap_reply_connection(c, error_code, error_msg);
                 }
                 break;
@@ -2598,6 +2630,7 @@ ngx_http_auth_ldap_read_handler(ngx_event_t *rev)
                 }
                 ngx_log_debug3(NGX_LOG_DEBUG_HTTP, c->log, 0, "http_auth_ldap: Received comparison result (%d: %s [%s])",
                     error_code, ldap_err2string(error_code), error_msg ? error_msg : "-");
+                c->state = STATE_READY;
                 ngx_http_auth_ldap_reply_connection(c, error_code, error_msg);
                 break;
 
@@ -2607,6 +2640,15 @@ ngx_http_auth_ldap_read_handler(ngx_event_t *rev)
 
         ldap_memfree(error_msg);
         ldap_msgfree(result);
+
+        /*
+         * The request that was woken may have given this connection back in
+         * a state that closes it, and with it the event this handler runs
+         * for.
+         */
+        if (c->ld == NULL) {
+            return;
+        }
     }
 
     if (ngx_handle_read_event(rev, 0) != NGX_OK) {
@@ -4130,6 +4172,7 @@ ngx_http_auth_ldap_check_bind(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t *c
         ngx_log_debug1(NGX_LOG_DEBUG_HTTP, r->connection->log, 0, "http_auth_ldap: ldap_sasl_bind() -> msgid=%d",
             ctx->c->msgid);
         ctx->c->state = STATE_BINDING;
+        ctx->c->bound_as_user = 1;
         ctx->iteration++;
 
         return NGX_AGAIN;
@@ -4183,10 +4226,14 @@ ngx_http_auth_ldap_recover_bind(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t 
 
     /* On the second call, process the operation result */
     if (ctx->error_code != LDAP_SUCCESS) {
+        /* the connection stays marked, and is closed when it is given back */
         ngx_log_error(NGX_LOG_ERR, r->connection->log, 0, "http_auth_ldap: binddn bind failed (%d: %s)",
             ctx->error_code, ldap_err2string(ctx->error_code));
     } else {
         ngx_log_debug0(NGX_LOG_DEBUG_HTTP, r->connection->log, 0, "http_auth_ldap: binddn bind successful");
+        if (ctx->c != NULL) {
+            ctx->c->bound_as_user = 0;
+        }
     }
     return NGX_OK;
 }

@@ -16,6 +16,14 @@
   in, `$ldap_attr_<name>` carried what the refusing server had read.  The
   values come from the search for the user now, of the server that let the
   request in.
+- A request that ran into its `request_timeout`, or was torn down, in the
+  middle of an operation gave its connection back to the pool as it was.
+  Where the operation was the bind of the user, the directory answered a
+  moment later and the connection was bound as that user from then on,
+  unnoticed: the next request searched and checked groups over it with that
+  user's rights instead of the bind DN's.  Such a connection is closed now
+  and made again after `reconnect_timeout`, and so is one whose bind back
+  to the bind DN failed.
 - CI: the Test::Nginx cache is now keyed by the Perl build, not just by
   the runner OS.  When the hosted image moved to Ubuntu 26.04 the cached
   `~/perl5` tree was restored against a new interpreter and every test
@@ -28,8 +36,9 @@
 - `ci/state.sh`, with a workflow of its own and a run in the A/UBSan and
   Valgrind jobs, asks whether one request leaves anything behind for the
   next: the same requests in changing order, with the cache on and off,
-  through one worker and four and over one client connection, and a group
-  and a password changed under a running cache.  The
+  through one worker and four and over one client connection, a group and
+  a password changed under a running cache, and a request that gives up
+  while a proxy, `ci/ldap-hold.py`, holds back the answer to its bind.  The
   order `ci/auth.sh` had written down as an open defect, `/vardn.txt`,
   `/staff.txt`, `/vardn.txt` ending in 401, is one of its checks: it was
   the bind DN sent without its null byte, fixed in v0.2.0, and `ci/auth.sh`
