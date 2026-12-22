@@ -4,12 +4,37 @@
 
 ### Fixed
 
+- With `satisfy all` and two `require group` rules, a member of the first
+  group was let in whether or not they were in the second.  The entry the
+  first group search found stayed in the request, and the search for the
+  second group, finding nothing, was read as having found it.  An entry is
+  taken out of the request as it is read now.
+- `user_attributes` together with a `require group` rule handed on empty
+  values: the group search goes over the same connection, and its entry was
+  read for attributes it never asked for.  And where a server that read
+  attributes refused and the next server of the location let the request
+  in, `$ldap_attr_<name>` carried what the refusing server had read.  The
+  values come from the search for the user now, of the server that let the
+  request in.
 - CI: the Test::Nginx cache is now keyed by the Perl build, not just by
   the runner OS.  When the hosted image moved to Ubuntu 26.04 the cached
   `~/perl5` tree was restored against a new interpreter and every test
   file died before its first assertion with `loadable library and perl
   binaries are mismatched`, taking Build & Test, A/UBSan and Valgrind
   down together.
+
+### Added
+
+- `ci/state.sh`, with a workflow of its own and a run in the A/UBSan and
+  Valgrind jobs, asks whether one request leaves anything behind for the
+  next: the same requests in changing order, with the cache on and off,
+  through one worker and four and over one client connection, and a group
+  and a password changed under a running cache.  The
+  order `ci/auth.sh` had written down as an open defect, `/vardn.txt`,
+  `/staff.txt`, `/vardn.txt` ending in 401, is one of its checks: it was
+  the bind DN sent without its null byte, fixed in v0.2.0, and `ci/auth.sh`
+  now asserts the case it had left out.  The README says what the cache
+  does with a changed group or password, which the driver holds it to.
 
 ## v0.3.0 (2026-11-08)
 

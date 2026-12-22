@@ -91,6 +91,12 @@ jobs:
           # logs/error.log stays empty there
           cat ci-work/ldaps/logs/trusted.log ci-work/ldaps/logs/untrusted.log \
             >> sanitizer.log
+          # every run of this driver is an nginx of its own, with a log of
+          # its own
+          ASAN_OPTIONS="detect_leaks=1:abort_on_error=0" \
+            STATE_LOG_LEVEL=info ci/state.sh "$HOME/nginx/sbin/nginx" 2>&1 |
+            tee -a sanitizer.log
+          cat ci-work/state/*/logs/error.log >> sanitizer.log
 
       - name: No findings allowed
         # Also after a failed suite, and above all then: a worker that ASan

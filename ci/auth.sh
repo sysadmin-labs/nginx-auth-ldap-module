@@ -358,19 +358,24 @@ grep -q "Invalid DN syntax" "$WORK/logs/error.log" &&
 	note "the directory was sent something that is not a DN"
 
 echo "== a bind DN built from the login name keeps its shape"
-# What is asserted here is the refusal.  The matching case is not, and the
-# reason is a defect of the module that this fork has not fixed yet: a
-# request through one ldap_server leaves the next request through a server
-# with "require valid_user <dn>" with an invalid-credentials answer for
-# credentials that are correct.  Three requests reproduce it, and the
-# imported state behaves the same way:
-#
-#     /vardn.txt -> 200, /staff.txt -> 200, /vardn.txt -> 401
+# The refusal, and the name that fits the template after it, with a request
+# through another server in between.  The second half used to be left out
+# as a defect still open: the order /vardn.txt -> 200, /staff.txt -> 200,
+# /vardn.txt -> 401.  That was the bind DN sent without its null byte, which
+# the check above holds; ci/state.sh walks the same order with the cache on
+# and off, through one worker and through four, and over one connection.
 out=$(code -u 'alice,ou=people,dc=test,dc=local,x=y:alicepw' "http://127.0.0.1:$PORT/vardn.txt")
 echo "  a name with commas in it: $out"
 [ "$out" = 401 ] || note "a login name that adds relative names was accepted, got $out"
 grep -q 'the bind DN .* is not shaped like its configuration' "$WORK/logs/error.log" ||
 	note "the error log does not say that the bind DN was refused"
+out=$(code -u alice:alicepw "http://127.0.0.1:$PORT/staff.txt")
+echo "  another server in between: $out"
+[ "$out" = 200 ] || note "alice is in the group and has to pass, got $out"
+out=$(code -u alice:alicepw "http://127.0.0.1:$PORT/vardn.txt")
+echo "  the name the template expects, after both: $out"
+[ "$out" = 200 ] ||
+	note "a refused bind DN left the next one through the same server refused, got $out"
 
 echo "== a comma a backslash holds is part of the name, not a separator"
 # The group is cn=Admins\,Global.  Split at the first comma the string

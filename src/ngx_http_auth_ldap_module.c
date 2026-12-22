@@ -2538,9 +2538,14 @@ ngx_http_auth_ldap_read_handler(ngx_event_t *rev)
                              * $ldap_attr_<name>.  An attribute the entry does
                              * not carry becomes the empty string, so the
                              * variable is always there once the user was
-                             * found.
+                             * found.  Only from the search for the user: a
+                             * group search goes over the same connection,
+                             * asks for no attribute, and its entry put
+                             * empty values in the place of the user's.
                              */
-                            if (c->rctx->server->user_attributes != NULL) {
+                            if (c->rctx->server->user_attributes != NULL
+                                && c->rctx->phase == PHASE_SEARCH)
+                            {
                                 ngx_http_request_t *r = c->rctx->r;
                                 ngx_uint_t  na = c->rctx->server->user_attributes->nelts;
                                 ngx_str_t  *an = c->rctx->server->user_attributes->elts;
@@ -3133,6 +3138,15 @@ ngx_http_auth_ldap_authenticate(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t 
             case PHASE_START:
                 ctx->server = ((ngx_http_auth_ldap_server_t **) conf->servers->elts)[ctx->server_index];
                 ctx->outcome = OUTCOME_UNCERTAIN;
+
+                /*
+                 * What a server before this one read belongs to that server:
+                 * the attributes of the entry it found were handed on for a
+                 * request this one let in.  Nothing a search left in the
+                 * request is carried over to the next server.
+                 */
+                ngx_str_null(&ctx->dn);
+                ctx->attrs = NULL;
 
                 ngx_add_timer(&ctx->timer, ctx->server->request_timeout);
                 ngx_log_debug1(NGX_LOG_DEBUG_HTTP, r->connection->log, 0, "http_auth_ldap: request_timeout=%d",ctx->server->request_timeout);
@@ -3926,7 +3940,14 @@ ngx_http_auth_ldap_check_group(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t *
 
     /* Handle result of the search started during previous call */
     if (ctx->iteration > 0) {
-        ctx->group_dn.data = ctx->dn.data;
+        /*
+         * The entry this search found is taken out of the request as it is
+         * read.  Left there, it was the entry the search for the next group
+         * found as well, whether that one found any or not, and with
+         * satisfy all the first of two groups was enough.
+         */
+        ctx->group_dn = ctx->dn;
+        ngx_str_null(&ctx->dn);
         if (ctx->group_dn.data == NULL) {
             ngx_log_error(NGX_LOG_ERR, r->connection->log, 0, "http_auth_ldap: ldap_search_ext() returned NULL result");
             if (ctx->server->satisfy_all == 1) {

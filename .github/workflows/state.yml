@@ -1,0 +1,47 @@
+name: State
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    # Monday morning, so a new nginx release that breaks the module shows
+    # up here and not in somebody's build
+    - cron: '5 8 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  state:
+    name: what one request leaves for the next
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The same requests in changing order, with the cache on and off,
+    # through one worker and four and over one client connection, and a
+    # group and a password changed under a running cache.
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+        with:
+          test-nginx: 'false'
+          packages: libldap2-dev slapd ldap-utils
+
+      - name: Build nginx
+        run: |
+          . .github/versions.env
+          ci/build.sh "$NGINX_VERSION" "$HOME/nginx"
+
+      - name: Order, cache and workers
+        run: ci/state.sh "$HOME/nginx/sbin/nginx"
+
+      - name: The same against the loadable module
+        run: |
+          . .github/versions.env
+          CI_WORK="$PWD/ci-work/dynamic" \
+            ci/build.sh "$NGINX_VERSION" "$HOME/nginx-dynamic" dynamic
+          STATE_LOAD_MODULE="$HOME/nginx-dynamic/modules/ngx_http_auth_ldap_module.so" \
+            ci/state.sh "$HOME/nginx-dynamic/sbin/nginx"

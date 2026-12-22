@@ -154,6 +154,15 @@ The cache holds the hash of the credentials, not the credentials.
 **default:** `10s`
 **context:** `http`
 
+How long an outcome is kept, counted from when it was written, a refusal as
+much as a pass.  The cache holds the credentials and the server and nothing
+about the directory, so a change there reaches an answer only once the entry
+has run out: a member taken out of a group is let in, and a password that
+was changed still works, for up to this long, and a password that was
+refused before it became the password is refused for as long.  A new
+password is asked for at once, because it is a new entry.  Every worker
+keeps a cache of its own.
+
 ### `auth_ldap_cache_size`
 
 **syntax:** `auth_ldap_cache_size <size>`
@@ -286,17 +295,22 @@ ci/ldaps.sh /tmp/nginx-test/sbin/nginx
 ci/resolve.sh /tmp/nginx-test/sbin/nginx
 ci/sync-connect.sh /tmp/nginx-test/sbin/nginx
 ci/reload.sh /tmp/nginx-test/sbin/nginx
+ci/state.sh /tmp/nginx-test/sbin/nginx
 ```
 
 `t/` covers the configuration parser.  The drivers need a directory and
-start one themselves: `ci/ldap.sh` runs a slapd with four users and two groups, and with a
+start one themselves: `ci/ldap.sh` runs a slapd with four users and three groups, and with a
 certificate authority, a server certificate and two revocation lists when it
 is asked for TLS.  `ci/auth.sh` asks who gets in, `ci/ldaps.sh` does the
 same over TLS and holds four certificates and two revocation lists against
 each other, `ci/resolve.sh` changes what a name answers under a running
 nginx, `ci/sync-connect.sh` repeats the matrix with a `connect(2)` that
-comes back already connected, and `ci/reload.sh` authenticates again after
-every one of eight reloads.
+comes back already connected, `ci/reload.sh` authenticates again after
+every one of eight reloads, and `ci/state.sh` asks whether one request
+leaves anything behind for the next: the same requests in changing order,
+with the cache on and off, through one worker and four and over one client
+connection, and a group and a password changed under a running cache.
+It needs `python3`.
 
 ## Credits and license
 
