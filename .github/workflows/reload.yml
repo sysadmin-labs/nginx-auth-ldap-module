@@ -37,3 +37,6 @@ jobs:
 
       - name: Reload and look for what a reload leaks
         run: ci/reload.sh "$HOME/nginx/sbin/nginx"
+
+      - name: Quit and reload while the directory is out of reach
+        run: ci/quit.sh "$HOME/nginx/sbin/nginx"

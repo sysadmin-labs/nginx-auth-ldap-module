@@ -259,7 +259,10 @@ The handler runs in the access phase, so a refused request never reaches the
 content phase.  Every worker keeps its own connections, made when it starts
 and closed when it leaves, and a request that finds them all busy waits for
 one to come free rather than opening another -- with `connections` at its
-default of one, that means behind the request before it.
+default of one, that means behind the request before it.  A worker that is
+leaving, after a quit or for the reload that replaces it, makes no new
+connection and does not wait for one that is being made, so a directory
+that cannot be reached does not keep it alive.
 
 ## Building
 
@@ -296,6 +299,7 @@ ci/resolve.sh /tmp/nginx-test/sbin/nginx
 ci/sync-connect.sh /tmp/nginx-test/sbin/nginx
 ci/reload.sh /tmp/nginx-test/sbin/nginx
 ci/state.sh /tmp/nginx-test/sbin/nginx
+ci/quit.sh /tmp/nginx-test/sbin/nginx
 ```
 
 `t/` covers the configuration parser.  The drivers need a directory and
@@ -311,7 +315,9 @@ leaves anything behind for the next: the same requests in changing order,
 with the cache on and off, through one worker and four and over one client
 connection, a group and a password changed under a running cache, and,
 through a proxy that holds back the answer to a bind, a request that gives
-up in the middle of it.  It needs `python3`.
+up in the middle of it.  `ci/quit.sh` quits and reloads nginx while it
+cannot reach its directory in four different ways and wants the old workers
+gone within ten seconds.  Both need `python3`.
 
 ## Credits and license
 

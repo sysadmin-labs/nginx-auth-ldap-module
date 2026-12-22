@@ -358,6 +358,8 @@ static ngx_int_t ngx_http_auth_ldap_init_worker(ngx_cycle_t *cycle);
 static void ngx_http_auth_ldap_exit_worker(ngx_cycle_t *cycle);
 static ngx_int_t ngx_http_auth_ldap_init(ngx_conf_t *cf);
 static ngx_int_t ngx_http_auth_ldap_init_cache(ngx_cycle_t *cycle);
+static void ngx_http_auth_ldap_schedule_reconnect(ngx_http_auth_ldap_connection_t *c,
+    ngx_msec_t delay);
 static void ngx_http_auth_ldap_close_connection(ngx_http_auth_ldap_connection_t *c);
 static void ngx_http_auth_ldap_request_timer_handler(ngx_event_t *ev);
 static void ngx_http_auth_ldap_request_cleanup(void *data);
@@ -1913,6 +1915,27 @@ static Sockbuf_IO ngx_http_auth_ldap_sbio =
 
 /*** Asynchronous LDAP connection handling ***/
 
+/*
+ * A worker that is shutting down, for a quit or for the reload that replaces
+ * it, makes no new connection.  nginx lets such a worker go once it has no
+ * timer left that it may not cancel, and a directory that cannot be reached
+ * used to give it one for ever: every failed attempt armed the next.  The
+ * worker stayed, with its master after a quit, and one generation more after
+ * every reload.  The timer is cancelable as well, so one that is already
+ * armed does not hold the worker either; the connections are closed in the
+ * exit handler.
+ */
+static void
+ngx_http_auth_ldap_schedule_reconnect(ngx_http_auth_ldap_connection_t *c,
+    ngx_msec_t delay)
+{
+    if (ngx_exiting || ngx_terminate) {
+        return;
+    }
+
+    ngx_add_timer(&c->reconnect_event, delay);
+}
+
 static void
 ngx_http_auth_ldap_close_connection(ngx_http_auth_ldap_connection_t *c)
 {
@@ -1968,7 +1991,7 @@ ngx_http_auth_ldap_close_connection(ngx_http_auth_ldap_connection_t *c)
     c->bound_as_user = 0;
     if (c->state != STATE_DISCONNECTED) {
         c->state = STATE_DISCONNECTED;
-        ngx_add_timer(&c->reconnect_event, c->server->reconnect_timeout);
+        ngx_http_auth_ldap_schedule_reconnect(c, c->server->reconnect_timeout);
         ngx_log_debug1(NGX_LOG_DEBUG_HTTP, c->log, 0, "http_auth_ldap: Connection scheduled for reconnection in %d ms", c->server->reconnect_timeout);
     }
 
@@ -2504,7 +2527,7 @@ ngx_http_auth_ldap_read_handler(ngx_event_t *rev)
                  * already armed, and this brings it forward.
                  */
                 c->state = STATE_DISCONNECTED;
-                ngx_add_timer(&c->reconnect_event, 1);
+                ngx_http_auth_ldap_schedule_reconnect(c, 1);
                 return;
             } 
 
@@ -2694,7 +2717,7 @@ ngx_http_auth_ldap_resolve_handler(ngx_resolver_ctx_t *rctx)
             ngx_resolver_strerror(rctx->state));
         ngx_resolve_name_done(rctx);
         c->state = STATE_DISCONNECTED;
-        ngx_add_timer(&c->reconnect_event, c->server->reconnect_timeout);
+        ngx_http_auth_ldap_schedule_reconnect(c, c->server->reconnect_timeout);
         return;
     }
 
@@ -2745,7 +2768,7 @@ ngx_http_auth_ldap_connect(ngx_http_auth_ldap_connection_t *c)
             ngx_log_error(NGX_LOG_ERR, c->log, 0,
                 "http_auth_ldap: \"%V\" cannot be asked of a nameserver",
                 &c->server->parsed_url.url);
-            ngx_add_timer(&c->reconnect_event, c->server->reconnect_timeout);
+            ngx_http_auth_ldap_schedule_reconnect(c, c->server->reconnect_timeout);
             return;
         }
 
@@ -2753,6 +2776,8 @@ ngx_http_auth_ldap_connect(ngx_http_auth_ldap_connection_t *c)
         rctx->handler = ngx_http_auth_ldap_resolve_handler;
         rctx->data = c;
         rctx->timeout = c->server->resolver_timeout;
+        /* a question still open does not hold a worker that is leaving */
+        rctx->cancelable = 1;
 
         c->state = STATE_RESOLVING;
 
@@ -2761,7 +2786,7 @@ ngx_http_auth_ldap_connect(ngx_http_auth_ldap_connection_t *c)
                 "http_auth_ldap: \"%V\" could not be asked of a nameserver",
                 &c->server->parsed_url.url);
             c->state = STATE_DISCONNECTED;
-            ngx_add_timer(&c->reconnect_event, c->server->reconnect_timeout);
+            ngx_http_auth_ldap_schedule_reconnect(c, c->server->reconnect_timeout);
         }
 
         return;
@@ -2776,7 +2801,7 @@ ngx_http_auth_ldap_connect(ngx_http_auth_ldap_connection_t *c)
             ngx_log_error(NGX_LOG_ERR, c->log, 0,
                 "http_auth_ldap: no address is known for \"%V\"",
                 &c->server->parsed_url.url);
-            ngx_add_timer(&c->reconnect_event, c->server->reconnect_timeout);
+            ngx_http_auth_ldap_schedule_reconnect(c, c->server->reconnect_timeout);
             return;
         }
 
@@ -2799,12 +2824,21 @@ ngx_http_auth_ldap_connect(ngx_http_auth_ldap_connection_t *c)
     if (rc == NGX_ERROR || rc == NGX_BUSY || rc == NGX_DECLINED) {
         ngx_log_error(NGX_LOG_ERR, c->log, 0, "http_auth_ldap: Unable to connect to LDAP server \"%V\".",
             &addr->name);
-        ngx_add_timer(&c->reconnect_event, c->server->reconnect_timeout);
+        ngx_http_auth_ldap_schedule_reconnect(c, c->server->reconnect_timeout);
         return;
     }
 
     conn = pconn->connection;
     conn->data = c;
+
+    /*
+     * The timers of the connect and of the first bind run out in a while,
+     * but a worker that is leaving need not wait for them: what is half
+     * made is closed with the rest in the exit handler.  nginx clears the
+     * flags when it hands the connection out again.
+     */
+    conn->read->cancelable = 1;
+    conn->write->cancelable = 1;
 #if (NGX_OPENSSL)
     conn->pool = c->pool;
 #endif
@@ -2839,6 +2873,11 @@ ngx_http_auth_ldap_reconnect_handler(ngx_event_t *ev)
 {
     ngx_connection_t *conn = ev->data;
     ngx_http_auth_ldap_connection_t *c = conn->data;
+
+    if (ngx_exiting || ngx_terminate) {
+        return;
+    }
+
     ngx_http_auth_ldap_connect(c);
 }
 
@@ -2897,6 +2936,7 @@ ngx_http_auth_ldap_init_connections(ngx_cycle_t *cycle)
             c->reconnect_event.log = c->log;
             c->reconnect_event.data = dummy_conn;
             c->reconnect_event.handler = ngx_http_auth_ldap_reconnect_handler;
+            c->reconnect_event.cancelable = 1;
 
 #if (NGX_OPENSSL)
             c->pool = cycle->pool;

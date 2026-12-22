@@ -28,6 +28,19 @@
   left one behind in the master.  It goes with its configuration now.  The
   sanitizers had no way to see it: the workers `ci/ldaps.sh` starts never
   exited.
+- A worker did not shut down, after `nginx -s quit` or for the reload
+  that replaces it, while it could not reach a directory.  nginx lets a
+  leaving worker go once it has no timer left that may not be cancelled,
+  and every failed attempt to connect armed the next one: a refused
+  connect, a connection the directory dropped, a name the resolver did not
+  answer.  A connect or a first bind the directory never answered held it
+  for as long as its timeout.  The worker stayed with its master after a
+  quit and added a generation with every reload; `ci/ldaps.sh` left two
+  nginx behind on every run.  A leaving worker makes no new connection
+  now, those timers do not hold it, and its connections are closed on the
+  way out.  `ci/quit.sh` takes nginx through a reload and a quit with all
+  four kinds of unreachable directory, and `ci/ldaps.sh` wants each of its
+  nginx gone within ten seconds of the quit.
 - CI: the Test::Nginx cache is now keyed by the Perl build, not just by
   the runner OS.  When the hosted image moved to Ubuntu 26.04 the cached
   `~/perl5` tree was restored against a new interpreter and every test

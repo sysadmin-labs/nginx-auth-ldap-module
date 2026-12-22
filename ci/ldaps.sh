@@ -25,6 +25,7 @@ echo in > "$WORK/html/t.txt"
 chmod 644 "$WORK/html/t.txt"
 
 fail=0
+lingered=0
 note() { echo "  $1" >&2; fail=1; }
 
 "$SRC/ci/ldap.sh" tls "$LPORT" > /dev/null
@@ -96,11 +97,33 @@ start() {
 	done
 }
 
+# Both configurations hold servers whose certificate is refused, so their
+# connections never come up and keep being made again.  A worker in that
+# state used to stay for ever after a quit, and its master with it: every
+# run left two nginx behind.  The quit has to be through within ten seconds.
 stop() {
-	if [ -f "$WORK/logs/nginx.pid" ]; then
-		kill -QUIT "$(cat "$WORK/logs/nginx.pid")" 2>/dev/null || true
-	fi
-	sleep 1
+	[ -f "$WORK/logs/nginx.pid" ] || return 0
+	pid=$(cat "$WORK/logs/nginx.pid")
+	kill -QUIT "$pid" 2>/dev/null || true
+	waited=0
+	while kill -0 "$pid" 2>/dev/null; do
+		waited=$((waited + 1))
+		if [ "$waited" -ge 100 ]; then
+			note "nginx was still there 10 s after a quit"
+			lingered=1
+			kill -TERM "$pid" 2>/dev/null || true
+			break
+		fi
+		sleep 0.1
+	done
+	# the master takes its pid file with it, also when it was terminated,
+	# and the next start writes a new one; the trap must not find this one
+	# and signal a number that may belong to somebody else by then
+	waited=0
+	while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 50 ]; do
+		waited=$((waited + 1))
+		sleep 0.1
+	done
 }
 
 cleanup() {
@@ -256,6 +279,10 @@ echo "  $out"
 	note "an unverifiable certificate has to end in 500, got $out"
 grep -q "did not verify" "$WORK/logs/untrusted.log" ||
 	note "the error log does not say that the certificate did not verify"
+
+echo "== a quit ends nginx"
+stop
+[ "$lingered" = 1 ] || echo "  gone, both times"
 
 echo "== error log"
 if grep -qE '\[(alert|emerg)\]' "$WORK/logs/trusted.log" "$WORK/logs/untrusted.log"; then
