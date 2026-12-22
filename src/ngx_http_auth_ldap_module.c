@@ -1077,9 +1077,28 @@ ngx_http_auth_ldap_parse_url(ngx_conf_t *cf, ngx_http_auth_ldap_server_t *server
             ngx_http_conf_get_module_main_conf(cf, ngx_http_auth_ldap_module);
         ngx_uint_t protos = NGX_SSL_SSLv2 | NGX_SSL_SSLv3 |
             NGX_SSL_TLSv1 | NGX_SSL_TLSv1_1 | NGX_SSL_TLSv1_2;
-        if (halmcf->ssl.ctx == NULL && ngx_ssl_create(&halmcf->ssl, protos, halmcf) != NGX_OK) {
+        ngx_pool_cleanup_t *cln;
+
+        if (halmcf->ssl.ctx != NULL) {
+            return NGX_CONF_OK;
+        }
+
+        /*
+         * The context belongs to the configuration and goes with it, as
+         * nginx does with its own: before, every reload left one behind in
+         * the master, and every worker took one with it when it exited.
+         */
+        cln = ngx_pool_cleanup_add(cf->pool, 0);
+        if (cln == NULL) {
             return NGX_CONF_ERROR;
         }
+
+        if (ngx_ssl_create(&halmcf->ssl, protos, halmcf) != NGX_OK) {
+            return NGX_CONF_ERROR;
+        }
+
+        cln->handler = ngx_ssl_cleanup_ctx;
+        cln->data = &halmcf->ssl;
         return NGX_CONF_OK;
 #endif
     } else {

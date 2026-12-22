@@ -24,6 +24,10 @@
   user's rights instead of the bind DN's.  Such a connection is closed now
   and made again after `reconnect_timeout`, and so is one whose bind back
   to the bind DN failed.
+- The TLS context for `ldaps://` servers was never freed, so every reload
+  left one behind in the master.  It goes with its configuration now.  The
+  sanitizers had no way to see it: the workers `ci/ldaps.sh` starts never
+  exited.
 - CI: the Test::Nginx cache is now keyed by the Perl build, not just by
   the runner OS.  When the hosted image moved to Ubuntu 26.04 the cached
   `~/perl5` tree was restored against a new interpreter and every test
